@@ -67,6 +67,10 @@ main{padding-block:16px calc(40px + env(safe-area-inset-bottom,0px));display:fle
 .meter{height:8px;border-radius:5px;background:var(--line-2);overflow:hidden;margin:4px 0}
 .meter i{display:block;height:100%;background:var(--good)}
 .meter.warn i{background:var(--warn)}.meter.bad i{background:var(--bad)}
+.bhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.brow{display:flex;align-items:center;gap:8px;margin-top:6px}
+.binput{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);font-size:16px}
+.bdef{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:12.5px;color:var(--ink-2)}
 svg text{fill:var(--muted);font-size:11px;font-family:var(--mono)}
 svg .grid{stroke:var(--line-2)}svg .base{stroke:var(--line)}
 svg .bar{fill:var(--accent);opacity:.45}svg .bar.sel{opacity:1}
@@ -196,7 +200,7 @@ const state = {
   profile: store.get("profile") || "thomas",
   data: null, loading: false,
   view: { mode: "month", y: now.getFullYear(), m: now.getMonth() + 1 },
-  catBy: "eur", cat: null, open: null, q: "",
+  catBy: "eur", cat: null, open: null, q: "", editBudget: false,
 };
 
 /* ---------- Network: native bridge in the APK, fetch in a browser ---------- */
@@ -301,6 +305,30 @@ function render() {
   if (!state.data) { $("kpis").innerHTML = ""; $("chart").innerHTML = `<div class="empty">${state.loading ? "Chargement…" : "Aucune donnée."}</div>`; $("cats").innerHTML = ""; $("tlist").innerHTML = ""; $("alist").innerHTML = ""; return; }
   renderKpis(); renderChart(); renderCats(); renderTickets(); renderSearch();
 }
+const bKey = (y, m) => `${y}-${String(m).padStart(2, "0")}`;
+const loadBudgets = (prof = state.profile) => store.get("budgets_" + prof) || {};
+function getBudget(y, m) {
+  const lb = loadBudgets(), k = bKey(y, m);
+  if (lb[k] > 0) return { v: lb[k], src: "local" };
+  const D = state.data;
+  if (D && D.budgetYear === y && D.budgets[m - 1] > 0) return { v: D.budgets[m - 1], src: "sheet" };
+  if (lb._default > 0) return { v: lb._default, src: "default" };
+  return { v: null, src: null };
+}
+function saveBudget(val, asDefault) {
+  const lb = loadBudgets(), k = bKey(state.view.y, state.view.m);
+  if (val > 0) {
+    lb[k] = val;
+    if (asDefault) lb._default = val;
+  } else {
+    delete lb[k];
+    if (asDefault) delete lb._default;
+  }
+  store.set("budgets_" + state.profile, lb);
+  state.editBudget = false;
+  renderKpis();
+}
+
 function renderKpis() {
   const cur = sumPeriod(state.view), prv = sumPeriod(prevView());
   const avg = cur.n ? cur.s / cur.n : 0;
@@ -309,12 +337,28 @@ function renderKpis() {
   const ids = new Set(state.data.tickets.filter(t => inPeriod(t.suivi)).map(t => t.id));
   const nArt = state.data.articles.filter(a => ids.has(a.id)).length;
   let budget = "";
-  const D = state.data;
-  if (state.view.mode === "month" && D.budgetYear === state.view.y && D.budgets[state.view.m - 1]) {
-    const b = D.budgets[state.view.m - 1], ratio = cur.s / b;
-    budget = `<div class="kpi" style="grid-column:1/-1"><span class="l">Budget du mois</span><span class="v">${fmtEUR(r2(b - cur.s))}</span><span class="d">restant</span>
-      <div class="meter ${ratio > 1 ? "bad" : ratio > .85 ? "warn" : ""}"><i style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></i></div>
-      <span class="d">${Math.round(ratio * 100)} % de ${fmtEUR(b)}</span></div>`;
+  if (state.view.mode === "month") {
+    const bi = getBudget(state.view.y, state.view.m), b = bi.v;
+    if (b && !state.editBudget) {
+      const rem = r2(b - cur.s), ratio = cur.s / b;
+      budget = `<div class="kpi" style="grid-column:1/-1">
+        <div class="bhead"><span class="l">Budget du mois</span><button class="chip" type="button" data-bact="edit">✎ Modifier</button></div>
+        <span class="v ${rem < 0 ? "up" : ""}">${fmtEUR(rem)}</span>
+        <span class="d">${rem < 0 ? "dépassé" : "restant"}</span>
+        <div class="meter ${ratio > 1 ? "bad" : ratio > .85 ? "warn" : ""}"><i style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></i></div>
+        <span class="d">${Math.round(ratio * 100)} % de ${fmtEUR(b)}${bi.src === "default" ? " · par défaut" : ""}</span></div>`;
+    } else {
+      const defChecked = !b || bi.src === "default" || loadBudgets()._default === b;
+      budget = `<div class="kpi" style="grid-column:1/-1">
+        <span class="l">Budget du mois · ${esc(periodLabel())}</span>
+        <form class="brow" id="bform">
+          <input class="binput num" id="binp" type="number" inputmode="decimal" step="1" min="0" placeholder="Définir un budget (ex. 400)" value="${b || ""}">
+          <span class="muted">€</span>
+          <button class="btn primary" type="submit" style="flex:none;padding:8px 14px">OK</button>
+          ${b ? `<button class="btn" type="button" data-bact="cancel" style="flex:none;padding:8px 10px" aria-label="Annuler">✕</button>` : ""}
+        </form>
+        <label class="bdef"><input type="checkbox" id="bdef" ${defChecked ? "checked" : ""}> Appliquer par défaut aux mois sans budget</label></div>`;
+    }
   }
   $("kpis").innerHTML = `
     <div class="kpi hero"><span class="l">Total dépensé · ${esc(periodLabel())}</span><span class="v">${fmtEUR(cur.s)}</span>${delta}</div>
@@ -404,19 +448,31 @@ function renderSearch() {
 $("prof").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b || b.dataset.p === state.profile) return;
   state.profile = b.dataset.p; store.set("profile", state.profile);
-  state.data = store.get("data_" + state.profile); state.cat = null; state.open = null; $("banner").hidden = true;
+  state.data = store.get("data_" + state.profile); state.cat = null; state.open = null; state.editBudget = false; $("banner").hidden = true;
   render(); load();
 });
-$("mode").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; state.view.mode = b.dataset.m; render(); });
-$("prev").onclick = () => { state.view = prevView(); render(); };
-$("next").onclick = () => { state.view = nextView(); render(); };
+$("mode").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; state.view.mode = b.dataset.m; state.editBudget = false; render(); });
+$("prev").onclick = () => { state.view = prevView(); state.editBudget = false; render(); };
+$("next").onclick = () => { state.view = nextView(); state.editBudget = false; render(); };
+$("kpis").addEventListener("click", e => {
+  const b = e.target.closest("[data-bact]"); if (!b) return;
+  state.editBudget = b.dataset.bact === "edit";
+  renderKpis();
+  if (state.editBudget) { const i = $("binp"); if (i) { i.focus(); i.select(); } }
+});
+$("kpis").addEventListener("submit", e => {
+  if (e.target.id !== "bform") return;
+  e.preventDefault();
+  const v = num($("binp").value);
+  saveBudget(v > 0 ? r2(v) : 0, $("bdef").checked);
+});
 $("catBy").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; state.catBy = b.dataset.b; render(); });
 $("cats").addEventListener("click", e => { const b = e.target.closest(".cat"); if (!b) return; state.cat = state.cat === b.dataset.cat ? null : b.dataset.cat; render(); });
 $("filt").addEventListener("click", e => { if (e.target.id === "clearCat") { state.cat = null; render(); } });
 $("tlist").addEventListener("click", e => { const b = e.target.closest(".trow"); if (!b) return; state.open = state.open === b.dataset.tid ? null : b.dataset.tid; renderTickets(); });
 $("chart").addEventListener("click", e => {
   const r = e.target.closest(".hit"); if (!r) return;
-  state.view.mode = "month"; state.view.m = +r.dataset.m; render();
+  state.view.mode = "month"; state.view.m = +r.dataset.m; state.editBudget = false; render();
   const tip = $("tip"); tip.textContent = `${MONTHS[r.dataset.m - 1]} : ${fmtEUR(+r.dataset.v)} · ${r.dataset.n} ticket(s)`;
   tip.style.left = Math.min(e.clientX, innerWidth - 200) + "px"; tip.style.top = (e.clientY - 40) + "px"; tip.hidden = false;
   clearTimeout(window.__tt); window.__tt = setTimeout(() => tip.hidden = true, 1800);
